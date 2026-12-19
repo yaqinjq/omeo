@@ -56,18 +56,25 @@ class ReportExportController extends Controller
         $spreadsheet = new Spreadsheet();
         $spreadsheet->removeSheetByIndex(0);
 
-        $this->buildSummarySheet($spreadsheet, $summary, $filters);
-        $this->buildMonthlySheet($spreadsheet, $monthly);
-        $this->buildEmployeeBrandSheet($spreadsheet, $employeeBrandRecap);
-        $this->buildPerEventSheet($spreadsheet, $perEvent);
-        $this->buildQuarterlySheet($spreadsheet, $quarterly);
-        $this->buildRewardDraftSheet($spreadsheet);
+        // ?sheet=rekap — unduh sheet Rekap per Brand saja (untuk pencairan
+        // bonus), tanpa sheet laporan lain.
+        $rekapOnly = $request->input('sheet') === 'rekap';
+        if ($rekapOnly) {
+            $this->buildEmployeeBrandSheet($spreadsheet, $employeeBrandRecap);
+        } else {
+            $this->buildSummarySheet($spreadsheet, $summary, $filters);
+            $this->buildMonthlySheet($spreadsheet, $monthly);
+            $this->buildEmployeeBrandSheet($spreadsheet, $employeeBrandRecap);
+            $this->buildPerEventSheet($spreadsheet, $perEvent);
+            $this->buildQuarterlySheet($spreadsheet, $quarterly);
+            $this->buildRewardDraftSheet($spreadsheet);
+        }
 
         $writer = new Xlsx($spreadsheet);
         $tempFile = tempnam(sys_get_temp_dir(), 'omeo_sport_export_') . '.xlsx';
         $writer->save($tempFile);
 
-        return response()->download($tempFile, 'OMEO_Sport_Report.xlsx', [
+        return response()->download($tempFile, $rekapOnly ? 'Rekap_Reward_per_Brand.xlsx' : 'OMEO_Sport_Report.xlsx', [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         ])->deleteFileAfterSend(true);
     }
