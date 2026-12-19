@@ -51,12 +51,14 @@ class ReportExportController extends Controller
         $monthly = $this->reportController->buildMonthly($eventIds, $filters['group']);
         $perEvent = $this->reportController->buildPerEvent($eventIds, $filters['group']);
         $quarterly = $this->reportController->buildQuarterly($eventIds, $filters['group'], $filters);
+        $employeeBrandRecap = $this->reportController->buildEmployeeBrandRecap($eventIds, $filters['group'], $filters['brand'] ?? null);
 
         $spreadsheet = new Spreadsheet();
         $spreadsheet->removeSheetByIndex(0);
 
         $this->buildSummarySheet($spreadsheet, $summary, $filters);
         $this->buildMonthlySheet($spreadsheet, $monthly);
+        $this->buildEmployeeBrandSheet($spreadsheet, $employeeBrandRecap);
         $this->buildPerEventSheet($spreadsheet, $perEvent);
         $this->buildQuarterlySheet($spreadsheet, $quarterly);
         $this->buildRewardDraftSheet($spreadsheet);
@@ -144,6 +146,95 @@ class ReportExportController extends Controller
 
         foreach (range('A', 'F') as $col) {
             $sheet->getColumnDimension($col)->setAutoSize(true);
+        }
+    }
+
+    /**
+     * Rekap per karyawan dipisah per brand, format mengikuti contoh rekap
+     * manual HRD/Finance: No, Nama, Brand, lalu per bulan Kehadiran +
+     * Reward, dan Total Reward. Baris subtotal per brand disisipkan di
+     * antara kelompok brand.
+     */
+    private function buildEmployeeBrandSheet(Spreadsheet $spreadsheet, array $recap): void
+    {
+        $sheet = $spreadsheet->createSheet();
+        $sheet->setTitle('Rekap per Brand');
+
+        $months = $recap['months'];
+        $lastCol = 4 + count($months) * 2; // No, Nama, Brand, (Kehadiran+Reward)*bulan, Total
+        $colLetter = fn (int $i) => \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($i);
+
+        $sheet->setCellValue('A1', 'REKAP REWARD PER KARYAWAN');
+        $sheet->getStyle('A1')->getFont()->setBold(true)->setSize(13);
+        $sheet->mergeCells('A1:' . $colLetter($lastCol) . '1');
+        $sheet->setCellValue('A2', $recap['reward_configured']
+            ? 'Reward dihitung dari draft konfigurasi reward badminton (tarif tier per sesi) — masih draft, bukan persetujuan pembayaran.'
+            : 'Kolom reward kosong: draft konfigurasi reward badminton belum terisi tarifnya.');
+        $sheet->mergeCells('A2:' . $colLetter($lastCol) . '2');
+        $sheet->getStyle('A2')->getFont()->setItalic(true)->setSize(9);
+
+        // Header dua baris seperti contoh manual.
+        $sheet->setCellValue('A3', 'No.');
+        $sheet->setCellValue('B3', 'Nama');
+        $sheet->setCellValue('C3', 'Brand');
+        $col = 4;
+        foreach ($months as $month) {
+            $sheet->setCellValue($colLetter($col) . '3', $month['label']);
+            $sheet->mergeCells($colLetter($col) . '3:' . $colLetter($col + 1) . '3');
+            $sheet->setCellValue($colLetter($col) . '4', 'Kehadiran');
+            $sheet->setCellValue($colLetter($col + 1) . '4', 'Reward');
+            $col += 2;
+        }
+        $sheet->setCellValue($colLetter($lastCol) . '3', 'Total Reward');
+        foreach (['A', 'B', 'C', $colLetter($lastCol)] as $c) {
+            $sheet->mergeCells("{$c}3:{$c}4");
+        }
+        $this->headerStyle($sheet, 'A3:' . $colLetter($lastCol) . '4', 'FF059669');
+
+        $row = 5;
+        $no = 0;
+        $currentBrand = null;
+        $brandTotals = collect($recap['brand_totals'])->keyBy('brand');
+        foreach ($recap['rows'] as $r) {
+            if ($r['brand'] !== $currentBrand) {
+                $currentBrand = $r['brand'];
+                $bt = $brandTotals[$currentBrand];
+                $sheet->setCellValue("A{$row}", "{$currentBrand} — {$bt['employees']} karyawan, {$bt['total_sessions']} sesi");
+                $sheet->mergeCells("A{$row}:" . $colLetter($lastCol - 1) . $row);
+                $sheet->setCellValue($colLetter($lastCol) . $row, $bt['total_reward']);
+                $sheet->getStyle("A{$row}:" . $colLetter($lastCol) . $row)->applyFromArray([
+                    'font' => ['bold' => true, 'color' => ['argb' => 'FF3730A3']],
+                    'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['argb' => 'FFEEF2FF']],
+                ]);
+                $row++;
+            }
+            $no++;
+            $sheet->setCellValue("A{$row}", $no);
+            $sheet->setCellValue("B{$row}", $r['name']);
+            $sheet->setCellValue("C{$row}", $r['brand']);
+            $col = 4;
+            foreach ($months as $month) {
+                $cell = $r['months'][$month['key']];
+                $sheet->setCellValue($colLetter($col) . $row, $cell['sessions'] > 0 ? $cell['sessions'] . ' kali' : '-');
+                $sheet->setCellValue($colLetter($col + 1) . $row, $cell['reward'] !== null && $cell['reward'] > 0 ? $cell['reward'] : '-');
+                $col += 2;
+            }
+            $sheet->setCellValue($colLetter($lastCol) . $row, $r['total_reward'] > 0 ? $r['total_reward'] : '-');
+            $row++;
+        }
+
+        if (! empty($recap['rows'])) {
+            $sheet->setCellValue("A{$row}", 'Total Semua Brand');
+            $sheet->mergeCells("A{$row}:" . $colLetter($lastCol - 1) . $row);
+            $sheet->setCellValue($colLetter($lastCol) . $row, $recap['grand_total_reward']);
+            $sheet->getStyle("A{$row}:" . $colLetter($lastCol) . $row)->getFont()->setBold(true);
+        }
+
+        $sheet->getColumnDimension('A')->setWidth(6);
+        $sheet->getColumnDimension('B')->setWidth(28);
+        $sheet->getColumnDimension('C')->setWidth(16);
+        for ($i = 4; $i <= $lastCol; $i++) {
+            $sheet->getColumnDimension($colLetter($i))->setWidth(13);
         }
     }
 
