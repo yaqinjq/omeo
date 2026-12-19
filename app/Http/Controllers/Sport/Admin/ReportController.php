@@ -7,8 +7,10 @@ use App\Models\Sport\Attendance;
 use App\Models\Sport\CancellationRequest;
 use App\Models\Sport\Event;
 use App\Models\Sport\NonMkoAttendance;
+use App\Models\Outlet;
 use App\Models\Sport\Registration;
 use App\Models\Sport\ReportSetting;
+use App\Models\Sport\RewardConfig;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -46,12 +48,17 @@ class ReportController extends Controller
         $monthly = $this->buildMonthly($eventIds, $filters['group']);
         $perEvent = $this->buildPerEvent($eventIds, $filters['group']);
         $quarterly = $this->buildQuarterly($eventIds, $filters['group'], $filters);
+        $employeeBrandRecap = $this->buildEmployeeBrandRecap($eventIds, $filters['group'], $filters['brand'] ?? null);
 
         $sports = Event::query()->select('sport')->distinct()->orderBy('sport')->pluck('sport');
+        $brands = Outlet::query()->whereNotNull('brand_name')->where('brand_name', '!=', '')
+            ->select('brand_name')->distinct()->orderBy('brand_name')->pluck('brand_name');
 
         return view('sport.admin.reports.index', [
             'filters' => $filters,
             'sports' => $sports,
+            'brands' => $brands,
+            'employeeBrandRecap' => $employeeBrandRecap,
             'summary' => $summary,
             'monthly' => $monthly,
             'perEvent' => $perEvent,
@@ -98,6 +105,7 @@ class ReportController extends Controller
             'from' => $request->input('from'),
             'to' => $request->input('to'),
             'sport' => $request->input('sport'),
+            'brand' => $request->input('brand'),
             'group' => in_array($group, ['mko', 'non_mko'], true) ? $group : 'all',
         ];
     }
@@ -272,6 +280,127 @@ class ReportController extends Controller
             'note' => "Fiscal year dimulai bulan ke-{$startMonth}. Label FY{tahun} Q{1-4} mengikuti definisi ini.",
             'rows' => $rows,
         ];
+    }
+
+    /**
+     * Rekap per karyawan dipisah per brand (permintaan HRD/Finance untuk
+     * pencairan bonus): satu baris per karyawan MKO dengan identitas brand
+     * dari outlet penugasan (fallback outlet asal), kehadiran per bulan,
+     * dan estimasi reward per bulan mengikuti draft RewardConfig badminton
+     * bila terisi (tarif tier dihitung per sesi). Reward di sini hanya
+     * tampilan rekap mengikuti draft konfigurasi — bukan persetujuan
+     * pembayaran (lihat catatan di RewardConfig).
+     *
+     * @return array{months: array<int, array{key: string, label: string}>, rows: array, brand_totals: array, grand_total_reward: float, reward_configured: bool}
+     */
+    public function buildEmployeeBrandRecap($eventIds, string $group = 'all', ?string $brandFilter = null): array
+    {
+        $monthNames = [1 => 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+
+        $events = Event::whereIn('id', $eventIds)->get(['id', 'event_date']);
+        $monthKeys = $events->map(fn ($e) => $e->event_date->format('Y-m'))->unique()->sort()->values();
+        $months = $monthKeys->map(fn ($key) => [
+            'key' => $key,
+            'label' => $monthNames[(int) substr($key, 5, 2)] . ' ' . substr($key, 0, 4),
+        ])->all();
+
+        $config = RewardConfig::where('sport', 'badminton')->first();
+        $rewardConfigured = $config && ($config->tier1_rate || $config->tier2_rate || $config->tier3_rate);
+
+        if (! $this->includeMko($group)) {
+            return ['months' => $months, 'rows' => [], 'brand_totals' => [], 'grand_total_reward' => 0.0, 'reward_configured' => (bool) $rewardConfigured];
+        }
+
+        $attendances = Attendance::whereIn('sport_event_id', $eventIds)
+            ->with(['employee.outlet', 'employee.outletPenugasan', 'event:id,event_date'])
+            ->get();
+
+        $byEmployee = [];
+        foreach ($attendances as $attendance) {
+            $employee = $attendance->employee;
+            if (! $employee) {
+                continue;
+            }
+            $outlet = $employee->outletPenugasan ?: $employee->outlet;
+            $brand = $outlet?->brand_name ?: ($outlet?->name ?: 'Tanpa Brand');
+            if ($brandFilter && $brand !== $brandFilter) {
+                continue;
+            }
+            $monthKey = $attendance->event->event_date->format('Y-m');
+
+            $byEmployee[$employee->id] ??= [
+                'employee_id' => $employee->id,
+                'name' => $employee->full_name,
+                'brand' => $brand,
+                'outlet' => $outlet?->name,
+                'months' => [],
+                'total_sessions' => 0,
+                'total_reward' => 0.0,
+            ];
+            $byEmployee[$employee->id]['months'][$monthKey] = ($byEmployee[$employee->id]['months'][$monthKey] ?? 0) + 1;
+            $byEmployee[$employee->id]['total_sessions']++;
+        }
+
+        $rows = [];
+        $brandTotals = [];
+        foreach ($byEmployee as $row) {
+            foreach ($monthKeys as $key) {
+                $sessions = $row['months'][$key] ?? 0;
+                $reward = $rewardConfigured ? $this->rewardForSessions($sessions, $config) : null;
+                $row['months'][$key] = ['sessions' => $sessions, 'reward' => $reward];
+                $row['total_reward'] += $reward ?? 0;
+            }
+            $rows[] = $row;
+
+            $brandTotals[$row['brand']] ??= ['brand' => $row['brand'], 'employees' => 0, 'total_sessions' => 0, 'total_reward' => 0.0];
+            $brandTotals[$row['brand']]['employees']++;
+            $brandTotals[$row['brand']]['total_sessions'] += $row['total_sessions'];
+            $brandTotals[$row['brand']]['total_reward'] += $row['total_reward'];
+        }
+
+        usort($rows, fn ($a, $b) => [$a['brand'], $a['name']] <=> [$b['brand'], $b['name']]);
+        ksort($brandTotals);
+
+        return [
+            'months' => $months,
+            'rows' => $rows,
+            'brand_totals' => array_values($brandTotals),
+            'grand_total_reward' => array_sum(array_column($rows, 'total_reward')),
+            'reward_configured' => (bool) $rewardConfigured,
+        ];
+    }
+
+    /**
+     * Estimasi reward satu bulan dari draft RewardConfig: tarif tier yang
+     * cocok dikali jumlah sesi bulan itu. Tier 3 mengikuti pembanding
+     * tersimpan (gte/gt); bila pembanding belum diputuskan, sesi di atas
+     * tier 2 memakai tarif tier 3 hanya bila jumlahnya melewati batasnya.
+     */
+    private function rewardForSessions(int $sessions, RewardConfig $config): float
+    {
+        if ($sessions <= 0) {
+            return 0.0;
+        }
+        if ($config->tier3_rate && $config->tier3_min_sessions !== null) {
+            $tier3Hit = $config->tier3_comparison === 'gt'
+                ? $sessions > $config->tier3_min_sessions
+                : $sessions >= $config->tier3_min_sessions;
+            if ($tier3Hit) {
+                return $sessions * (float) $config->tier3_rate;
+            }
+        }
+        if ($config->tier2_rate && $config->tier2_min_sessions !== null
+            && $sessions >= $config->tier2_min_sessions
+            && ($config->tier2_max_sessions === null || $sessions <= $config->tier2_max_sessions)) {
+            return $sessions * (float) $config->tier2_rate;
+        }
+        if ($config->tier1_rate && $config->tier1_min_sessions !== null
+            && $sessions >= $config->tier1_min_sessions
+            && ($config->tier1_max_sessions === null || $sessions <= $config->tier1_max_sessions)) {
+            return $sessions * (float) $config->tier1_rate;
+        }
+
+        return 0.0;
     }
 
     /**

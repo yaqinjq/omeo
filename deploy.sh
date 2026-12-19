@@ -32,6 +32,24 @@ echo "=== Jalankan migration ==="
 "$PHP" artisan migrate --force
 
 echo ""
+echo "=== Build asset frontend (Tailwind/Vite) ==="
+# Class Tailwind baru di Blade hanya masuk CSS setelah vite build.
+# Kalau npm tidak ada di server, deploy tetap lanjut dengan peringatan
+# (tampilan lama tetap jalan, class baru mungkin belum ter-style).
+if command -v npm >/dev/null 2>&1 && [ -f package.json ]; then
+    if [ ! -d node_modules ]; then
+        npm install --no-audit --no-fund
+    fi
+    if npm run build; then
+        echo "Asset ter-build."
+    else
+        echo "PERINGATAN: npm run build gagal — deploy lanjut, cek tampilan setelahnya."
+    fi
+else
+    echo "PERINGATAN: npm tidak ditemukan — build asset dilewati."
+fi
+
+echo ""
 echo "=== Bersihkan cache ==="
 "$PHP" artisan route:clear
 "$PHP" artisan view:clear

@@ -35,6 +35,15 @@
                 <option value="non_mko" @selected($filters['group'] === 'non_mko')>Non-MKO saja</option>
             </select>
         </div>
+        <div>
+            <label style="font-size:11px; color:#64748B; display:block;">Brand</label>
+            <select name="brand" style="border:1px solid #E2E8F0; border-radius:6px; padding:5px 8px; font-size:12.5px;">
+                <option value="">Semua Brand</option>
+                @foreach($brands as $b)
+                <option value="{{ $b }}" @selected(($filters['brand'] ?? null) === $b)>{{ $b }}</option>
+                @endforeach
+            </select>
+        </div>
         <div style="align-self:flex-end;">
             <button type="submit" style="background:#4F46E5; color:white; border:none; padding:7px 16px; border-radius:6px; font-size:12.5px; font-weight:600; cursor:pointer;">Terapkan Filter</button>
         </div>
@@ -96,6 +105,66 @@
             @endforelse
         </tbody>
     </table>
+
+    <h2 style="font-size:14px; font-weight:800; color:#1e293b; margin:20px 0 8px 0;">Rekap Reward per Karyawan per Brand</h2>
+    <p style="font-size:11px; color:#64748B; margin:0 0 8px 0;">Satu baris per karyawan MKO, identitas brand mengikuti outlet penugasan, dikelompokkan per brand untuk keperluan pencairan bonus.
+        @if($employeeBrandRecap['reward_configured'])
+        Kolom reward dihitung dari draft konfigurasi reward badminton (tarif tier per sesi) — masih draft, bukan persetujuan pembayaran.
+        @else
+        Kolom reward kosong karena draft konfigurasi reward badminton belum terisi tarifnya.
+        @endif
+    </p>
+    <div style="overflow-x:auto;">
+    <table style="width:100%; border-collapse:collapse; font-size:12px; background:white; border:1.5px solid #E2E8F0; border-radius:10px; overflow:hidden;">
+        <thead>
+            <tr style="background:#FAFAFA;">
+                <th rowspan="2" style="padding:8px;">No.</th>
+                <th rowspan="2" style="padding:8px; text-align:left;">Nama</th>
+                <th rowspan="2" style="padding:8px; text-align:left;">Brand</th>
+                @foreach($employeeBrandRecap['months'] as $month)
+                <th colspan="2" style="padding:8px;">{{ $month['label'] }}</th>
+                @endforeach
+                <th rowspan="2" style="padding:8px;">Total Reward</th>
+            </tr>
+            <tr style="background:#FAFAFA;">
+                @foreach($employeeBrandRecap['months'] as $month)
+                <th style="padding:6px;">Kehadiran</th><th style="padding:6px;">Reward</th>
+                @endforeach
+            </tr>
+        </thead>
+        <tbody>
+            @php $currentBrand = null; $no = 0; @endphp
+            @forelse($employeeBrandRecap['rows'] as $row)
+                @if($row['brand'] !== $currentBrand)
+                    @php $currentBrand = $row['brand']; $brandTotal = collect($employeeBrandRecap['brand_totals'])->firstWhere('brand', $currentBrand); @endphp
+                    <tr style="background:#EEF2FF; font-weight:800; color:#3730A3;">
+                        <td colspan="{{ 4 + count($employeeBrandRecap['months']) * 2 }}" style="padding:7px 8px;">{{ $currentBrand }} — {{ $brandTotal['employees'] }} karyawan, {{ $brandTotal['total_sessions'] }} sesi, total reward Rp{{ number_format($brandTotal['total_reward'], 0, ',', '.') }}</td>
+                    </tr>
+                @endif
+                @php $no++; @endphp
+                <tr style="border-top:1px solid #F1F5F9; text-align:center;">
+                    <td style="padding:7px;">{{ $no }}</td>
+                    <td style="padding:7px; text-align:left;">{{ $row['name'] }}@if($row['outlet'])<div style="font-size:10.5px; color:#94A3B8;">{{ $row['outlet'] }}</div>@endif</td>
+                    <td style="padding:7px; text-align:left;">{{ $row['brand'] }}</td>
+                    @foreach($employeeBrandRecap['months'] as $month)
+                        @php $cell = $row['months'][$month['key']]; @endphp
+                        <td style="padding:7px;">{{ $cell['sessions'] > 0 ? $cell['sessions'] . ' kali' : '-' }}</td>
+                        <td style="padding:7px;">{{ $cell['reward'] !== null && $cell['reward'] > 0 ? number_format($cell['reward'], 0, ',', '.') : '-' }}</td>
+                    @endforeach
+                    <td style="padding:7px; font-weight:700;">{{ $row['total_reward'] > 0 ? number_format($row['total_reward'], 0, ',', '.') : '-' }}</td>
+                </tr>
+            @empty
+                <tr><td colspan="{{ 4 + count($employeeBrandRecap['months']) * 2 }}" style="padding:16px; text-align:center; color:#94A3B8;">Tidak ada kehadiran karyawan MKO pada rentang/filter ini.</td></tr>
+            @endforelse
+            @if(!empty($employeeBrandRecap['rows']))
+                <tr style="background:#FAFAFA; font-weight:800; text-align:right;">
+                    <td colspan="{{ 3 + count($employeeBrandRecap['months']) * 2 }}" style="padding:8px;">Total Semua Brand</td>
+                    <td style="padding:8px;">{{ number_format($employeeBrandRecap['grand_total_reward'], 0, ',', '.') }}</td>
+                </tr>
+            @endif
+        </tbody>
+    </table>
+    </div>
 
     <h2 style="font-size:14px; font-weight:800; color:#1e293b; margin:20px 0 8px 0;">Per Event</h2>
     <table style="width:100%; border-collapse:collapse; font-size:12px; background:white; border:1.5px solid #E2E8F0; border-radius:10px; overflow:hidden;">
